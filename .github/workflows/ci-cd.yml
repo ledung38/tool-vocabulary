@@ -1,0 +1,76 @@
+name: Frontend CI/CD
+
+on:
+  pull_request:
+    branches: [ "master", "develop"]
+  push:
+    branches: [ "master", "develop"]
+  workflow_dispatch: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    name: CI — Typecheck, Lint, Test & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "yarn"
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: Typecheck
+        run: yarn typecheck
+
+      - name: Lint
+        run: yarn lint
+
+      - name: Run tests
+        run: yarn test
+
+      - name: Build production bundle
+        run: yarn build
+
+  # ----------------------------------------------------------------------------
+  # Optional CD Template (Uncomment and customize per project / target server)
+  # ----------------------------------------------------------------------------
+  # deploy:
+  #   name: CD — Deploy Frontend
+  #   needs: [ci]
+  #   if: >-
+  #     github.event_name == 'workflow_dispatch' ||
+  #     (github.event_name == 'push' && github.ref == 'refs/heads/master')
+  #   runs-on: [self-hosted, linux, x64]
+  #   concurrency:
+  #     group: deploy-frontend
+  #     cancel-in-progress: false
+  #   env:
+  #     TARGET_DIR: /path/to/app/frontend
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - name: Sync source (preserve server .env)
+  #       run: |
+  #         set -euo pipefail
+  #         rsync -a --delete \
+  #           --exclude='.git' \
+  #           --exclude='.env' \
+  #           --exclude='.env.*' \
+  #           --exclude='node_modules' \
+  #           --exclude='.next' \
+  #           "${GITHUB_WORKSPACE}/" "${TARGET_DIR}/"
+  #     - name: Build & restart container
+  #       run: |
+  #         set -euo pipefail
+  #         cd "${TARGET_DIR}/.."
+  #         docker compose build frontend
+  #         docker compose up -d --no-deps frontend

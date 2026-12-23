@@ -1,0 +1,383 @@
+"use client";
+
+import React, { useRef, useState } from "react";
+import {
+  Download,
+  FileSpreadsheet,
+  Link2,
+  Loader2,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import { toast } from "sonner";
+import { DEFAULT_GOOGLE_SHEET_URL } from "../constants";
+import { ImportSummary, VocabItem } from "../types";
+import {
+  exportVocabToCsv,
+  exportVocabToXlsx,
+  parseCsvText,
+  parseSpreadsheetFile,
+} from "../utils/spreadsheet";
+
+interface DataManagerModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  words: VocabItem[];
+  lastSheetUrl: string;
+  onImportWords: (
+    incoming: VocabItem[],
+    mode: "merge" | "replace",
+  ) => Promise<ImportSummary>;
+  onSaveSheetUrl: (url: string) => void;
+  onLoadSampleData: () => Promise<void>;
+  onClearAll: () => Promise<void>;
+}
+
+export function DataManagerModal({
+  isOpen,
+  onClose,
+  words,
+  lastSheetUrl,
+  onImportWords,
+  onSaveSheetUrl,
+  onLoadSampleData,
+  onClearAll,
+}: DataManagerModalProps) {
+  const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
+  const [sheetUrl, setSheetUrl] = useState(
+    lastSheetUrl || DEFAULT_GOOGLE_SHEET_URL,
+  );
+  const [isLoadingSheet, setIsLoadingSheet] = useState(false);
+  const [isParsingFile, setIsParsingFile] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  if (!isOpen) return null;
+
+  const handleFileChange = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setIsParsingFile(true);
+    try {
+      const parsed = await parseSpreadsheetFile(file);
+      if (parsed.length === 0) {
+        toast.error(
+          "Không tìm thấy từ vựng hợp lệ trong file. Hãy kiểm tra lại 10 cột chuẩn.",
+        );
+        return;
+      }
+      const summary = await onImportWords(parsed, importMode);
+      toast.success(
+        summary.replaced
+          ? `Đã thay thế kho từ bằng ${summary.added} từ từ ${file.name}.`
+          : `Đã thêm ${summary.added} từ mới (bỏ qua ${summary.skippedDuplicates} từ trùng).`,
+      );
+      onClose();
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? `Lỗi đọc file: ${err.message}`
+          : "Không thể đọc file Excel/CSV.",
+      );
+    } finally {
+      setIsParsingFile(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  };
+
+  const handleFetchGoogleSheet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = sheetUrl.trim();
+    if (!trimmed) {
+      toast.error("Vui lòng nhập đường dẫn Google Sheets.");
+      return;
+    }
+
+    setIsLoadingSheet(true);
+    try {
+      const res = await fetch(`/api/sheets?url=${encodeURIComponent(trimmed)}`);
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(
+          data?.error ?? `Không thể tải Google Sheets (HTTP ${res.status})`,
+        );
+      }
+
+      const csvText = await res.text();
+      const parsed = parseCsvText(csvText);
+      if (parsed.length === 0) {
+        toast.error("Google Sheets không có dữ liệu từ vựng hợp lệ.");
+        return;
+      }
+
+      onSaveSheetUrl(trimmed);
+      const summary = await onImportWords(parsed, importMode);
+      toast.success(
+        summary.replaced
+          ? `Đã nạp ${summary.added} từ từ Google Sheets.`
+          : `Đã gộp ${summary.added} từ mới từ Google Sheets (bỏ qua ${summary.skippedDuplicates} từ trùng).`,
+      );
+      onClose();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Lỗi khi tải Google Sheets.",
+      );
+    } finally {
+      setIsLoadingSheet(false);
+    }
+  };
+
+  const handleClear = async () => {
+    await onClearAll();
+    setConfirmClear(false);
+    toast.success("Đã xóa toàn bộ kho từ vựng.");
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="data-manager-title"
+    >
+      <div className="relative max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-2xl">
+        {/* Header */}
+        <div className="mb-5 flex items-start justify-between gap-4">
+          <div>
+            <h2
+              id="data-manager-title"
+              className="text-xl font-bold text-card-foreground"
+            >
+              Quản lý dữ liệu từ vựng
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Lưu trữ lâu dài bằng IndexedDB (hiện có{" "}
+              <strong className="text-foreground">{words.length}</strong> từ).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng"
+            className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Import Mode Selector */}
+        <div className="mb-5 rounded-xl border border-border bg-muted/40 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Chế độ nhập dữ liệu
+            </span>
+            <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setImportMode("merge")}
+                className={`rounded-md px-3 py-1.5 font-medium transition-colors ${
+                  importMode === "merge"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Gộp thêm (tránh trùng)
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportMode("replace")}
+                className={`rounded-md px-3 py-1.5 font-medium transition-colors ${
+                  importMode === "replace"
+                    ? "bg-destructive text-destructive-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Thay thế toàn bộ
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-5">
+          {/* 1. Google Sheets Import */}
+          <form
+            onSubmit={handleFetchGoogleSheet}
+            className="rounded-xl border border-border bg-background p-4"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <label
+                htmlFor="gsheet-url"
+                className="flex items-center gap-2 text-sm font-semibold text-foreground"
+              >
+                <Link2 className="h-4 w-4 text-primary" />
+                Nạp từ Google Sheets (link chia sẻ hoặc publish CSV)
+              </label>
+              <button
+                type="button"
+                onClick={() => setSheetUrl(DEFAULT_GOOGLE_SHEET_URL)}
+                className="text-xs font-medium text-primary hover:underline"
+              >
+                Dùng link sheet-3
+              </button>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                id="gsheet-url"
+                type="url"
+                value={sheetUrl}
+                onChange={(e) => setSheetUrl(e.target.value)}
+                placeholder="https://docs.google.com/spreadsheets/d/..."
+                className="flex-1 rounded-xl border border-border bg-card px-3.5 py-2 text-sm text-foreground outline-none transition-colors focus:border-primary"
+              />
+              <button
+                type="submit"
+                disabled={isLoadingSheet}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
+              >
+                {isLoadingSheet ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                <span>Tải Sheet</span>
+              </button>
+            </div>
+            <p className="mt-2 text-xs text-muted-foreground">
+              Hỗ trợ cả link Google Sheets chia sẻ công khai (
+              <code>/edit?gid=...</code>) lẫn link đã Publish CSV (
+              <code>/pub?output=csv</code>).
+            </p>
+          </form>
+
+          {/* 2. Upload File (.xlsx / .csv) */}
+          <div className="rounded-xl border border-dashed border-border bg-background p-4">
+            <div className="flex flex-col items-center justify-between gap-3 sm:flex-row">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                  <FileSpreadsheet className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-foreground">
+                    Upload file Excel (.xlsx) hoặc CSV (.csv)
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    10 cột: Từ vựng, Level, Từ loại, Phát âm (US), Tiếng âm
+                    (VN), Nghĩa, Hoàn cảnh, Đồng/Trái nghĩa, Ví dụ, status
+                  </p>
+                </div>
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={isParsingFile}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-border bg-card px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-60"
+              >
+                {isParsingFile ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="h-4 w-4" />
+                )}
+                <span>Chọn file</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 3. Sample Data + Export + Clear */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={async () => {
+                await onLoadSampleData();
+                onClose();
+              }}
+              className="flex items-center justify-center gap-2 rounded-xl border border-primary/40 bg-primary/10 px-4 py-2.5 text-sm font-semibold text-primary transition-colors hover:bg-primary/15"
+            >
+              <Sparkles className="h-4 w-4" />
+              <span>Dùng dữ liệu mẫu (12 từ A1–B2)</span>
+            </button>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={words.length === 0}
+                onClick={() => {
+                  exportVocabToXlsx(words);
+                  toast.success(
+                    "Đã xuất file Excel (.xlsx) kèm status mới nhất.",
+                  );
+                }}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border bg-background px-3 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+              >
+                <Download className="h-4 w-4" />
+                <span>Xuất .xlsx</span>
+              </button>
+              <button
+                type="button"
+                disabled={words.length === 0}
+                onClick={() => {
+                  exportVocabToCsv(words);
+                  toast.success("Đã xuất file CSV (.csv) kèm status mới nhất.");
+                }}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border bg-background px-3 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+              >
+                <Download className="h-4 w-4" />
+                <span>Xuất .csv</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Danger Zone: Clear All */}
+          {words.length > 0 && (
+            <div className="flex items-center justify-between border-t border-border pt-4">
+              <span className="text-xs text-muted-foreground">
+                Xóa toàn bộ từ vựng đã lưu trên trình duyệt này
+              </span>
+              {confirmClear ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(false)}
+                    className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClear}
+                    className="rounded-lg bg-destructive px-3 py-1.5 text-xs font-semibold text-destructive-foreground hover:opacity-90"
+                  >
+                    Xác nhận xóa
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Xóa tất cả</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
