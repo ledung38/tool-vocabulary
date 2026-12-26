@@ -25,11 +25,20 @@ import {
   updateWordStatusInDB,
   upsertWords,
 } from "./utils/db";
-import {
-  LocalExcelFileHandle,
-  writeVocabToLinkedExcel,
-} from "./utils/excelFileSync";
 import { mergeVocabLists, parseCsvText } from "./utils/spreadsheet";
+
+function extractGidFromSheetUrl(url: string): string {
+  if (!url) return "";
+  try {
+    const parsed = new URL(url.trim());
+    const fromQuery = parsed.searchParams.get("gid");
+    if (fromQuery) return fromQuery;
+    const hashMatch = parsed.hash.match(/gid=(\d+)/);
+    return hashMatch ? hashMatch[1] : "";
+  } catch {
+    return "";
+  }
+}
 
 function shuffleArray<T>(list: T[]): T[] {
   const arr = [...list];
@@ -49,8 +58,7 @@ export function VocabularyApp() {
 
   const [autoPlayAudio, setAutoPlayAudio] = useState(true);
   const [lastSheetUrl, setLastSheetUrl] = useState("");
-  const [linkedFileHandle, setLinkedFileHandle] =
-    useState<LocalExcelFileHandle | null>(null);
+  const [sheetWebhookUrl, setSheetWebhookUrl] = useState("");
   const wordsRef = useRef<VocabItem[]>(words);
   wordsRef.current = words;
 
@@ -73,6 +81,7 @@ export function VocabularyApp() {
     const settings = loadAppSettings();
     setAutoPlayAudio(settings.autoPlayAudio);
     setLastSheetUrl(settings.lastSheetUrl);
+    setSheetWebhookUrl(settings.sheetWebhookUrl);
 
     getAllWords()
       .then((stored) => {
@@ -102,6 +111,12 @@ export function VocabularyApp() {
   const handleSaveSheetUrl = useCallback((url: string) => {
     setLastSheetUrl(url);
     saveAppSettings({ lastSheetUrl: url });
+  }, []);
+
+  const handleSaveSheetWebhookUrl = useCallback((url: string) => {
+    const trimmed = url.trim();
+    setSheetWebhookUrl(trimmed);
+    saveAppSettings({ sheetWebhookUrl: trimmed });
   }, []);
 
   const handleImportWords = useCallback(
@@ -178,21 +193,9 @@ export function VocabularyApp() {
     setActiveDeck(null);
   }, []);
 
-  const handleSaveToLinkedFile = useCallback(async () => {
-    if (!linkedFileHandle) return;
-    const res = await writeVocabToLinkedExcel(
-      linkedFileHandle,
-      wordsRef.current,
-    );
-    if (res.ok) {
-      toast.success(`Đã lưu trạng thái mới nhất vào ${linkedFileHandle.name}.`);
-    } else {
-      toast.error(res.error);
-    }
-  }, [linkedFileHandle]);
-
   const handleUpdateWordStatus = useCallback(
     async (id: string, status: VocabStatus) => {
+      const target = wordsRef.current.find((w) => w.id === id);
       const updated = await updateWordStatusInDB(id, status);
       const nextWords = wordsRef.current.map((w) =>
         w.id === id
@@ -211,14 +214,43 @@ export function VocabularyApp() {
           : null,
       );
 
-      if (linkedFileHandle) {
-        const res = await writeVocabToLinkedExcel(linkedFileHandle, nextWords);
-        if (!res.ok) {
-          toast.error(`Chưa ghi được vào ${linkedFileHandle.name}: ${res.error}`);
+      if (sheetWebhookUrl && target) {
+        try {
+          const gid = extractGidFromSheetUrl(
+            lastSheetUrl || DEFAULT_GOOGLE_SHEET_URL,
+          );
+          const res = await fetch("/api/sheets", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              webhookUrl: sheetWebhookUrl,
+              word: target.word,
+              status,
+              gid,
+            }),
+          });
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            error?: string;
+            row?: number;
+          } | null;
+          if (!res.ok || !data?.ok) {
+            toast.error(
+              `Chưa cập nhật được lên Google Sheet: ${data?.error ?? `HTTP ${res.status}`}`,
+            );
+          } else {
+            toast.success(
+              `Đã cập nhật "${target.word}" → ${status || "Chưa học"} trên Sheet (dòng ${data.row ?? "?"}).`,
+            );
+          }
+        } catch (err) {
+          toast.error(
+            `Lỗi kết nối Google Sheet: ${err instanceof Error ? err.message : "Không rõ lỗi"}`,
+          );
         }
       }
     },
-    [linkedFileHandle],
+    [sheetWebhookUrl, lastSheetUrl],
   );
 
   // Base filtered words (without startStt) sorted by STT ascending
@@ -348,9 +380,8 @@ export function VocabularyApp() {
         onClose={() => setIsDataModalOpen(false)}
         words={words}
         lastSheetUrl={lastSheetUrl}
-        linkedFileName={linkedFileHandle?.name ?? null}
-        onLinkLocalFile={setLinkedFileHandle}
-        onSaveToLinkedFile={handleSaveToLinkedFile}
+        sheetWebhookUrl={sheetWebhookUrl}
+        onSaveSheetWebhookUrl={handleSaveSheetWebhookUrl}
         onImportWords={handleImportWords}
         onSaveSheetUrl={handleSaveSheetUrl}
         onLoadSampleData={handleLoadSampleData}

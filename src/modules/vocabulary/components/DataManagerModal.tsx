@@ -1,8 +1,11 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
   Download,
   FileSpreadsheet,
   Link2,
@@ -18,25 +21,78 @@ import { toast } from "sonner";
 import { DEFAULT_GOOGLE_SHEET_URL } from "../constants";
 import { ImportSummary, VocabItem } from "../types";
 import {
-  isLocalExcelSyncSupported,
-  LocalExcelFileHandle,
-  pickAndLinkLocalExcelFile,
-} from "../utils/excelFileSync";
-import {
   exportVocabToCsv,
   exportVocabToXlsx,
   parseCsvText,
   parseSpreadsheetFile,
 } from "../utils/spreadsheet";
 
+const APPS_SCRIPT_SNIPPET = `function doPost(e) {
+  try {
+    var payload = JSON.parse(e.postData.contents);
+    var word = String(payload.word || "").trim().toLowerCase();
+    var status = String(payload.status || "");
+    var gid = String(payload.gid || "");
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheets()[0];
+    if (gid) {
+      var sheets = ss.getSheets();
+      for (var s = 0; s < sheets.length; s++) {
+        if (String(sheets[s].getSheetId()) === gid) {
+          sheet = sheets[s];
+          break;
+        }
+      }
+    }
+
+    var values = sheet.getDataRange().getValues();
+    if (!values.length) {
+      return jsonOut({ ok: false, error: "Sheet trống" });
+    }
+
+    var headers = values[0].map(function (h) {
+      return String(h || "").trim().toLowerCase();
+    });
+    var wordCol = headers.findIndex(function (h) {
+      return h.indexOf("từ vựng") !== -1 || h === "word" || h === "vocabulary";
+    });
+    var statusCol = headers.findIndex(function (h) {
+      return h === "status" || h.indexOf("trạng thái") !== -1;
+    });
+
+    if (wordCol === -1 || statusCol === -1) {
+      return jsonOut({ ok: false, error: "Không tìm thấy cột Từ vựng hoặc status" });
+    }
+
+    for (var r = 1; r < values.length; r++) {
+      var cellWord = String(values[r][wordCol] || "").trim().toLowerCase();
+      if (cellWord === word) {
+        // Chỉ cập nhật đúng 1 ô status của từ này
+        sheet.getRange(r + 1, statusCol + 1).setValue(status);
+        return jsonOut({ ok: true, row: r + 1, word: payload.word, status: status });
+      }
+    }
+
+    return jsonOut({ ok: false, error: "Không tìm thấy từ: " + payload.word });
+  } catch (err) {
+    return jsonOut({ ok: false, error: String(err) });
+  }
+}
+
+function jsonOut(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}`;
+
 interface DataManagerModalProps {
   isOpen: boolean;
   onClose: () => void;
   words: VocabItem[];
   lastSheetUrl: string;
-  linkedFileName: string | null;
-  onLinkLocalFile: (handle: LocalExcelFileHandle | null) => void;
-  onSaveToLinkedFile: () => Promise<void>;
+  sheetWebhookUrl: string;
+  onSaveSheetWebhookUrl: (url: string) => void;
   onImportWords: (
     incoming: VocabItem[],
     mode: "merge" | "replace",
@@ -51,9 +107,8 @@ export function DataManagerModal({
   onClose,
   words,
   lastSheetUrl,
-  linkedFileName,
-  onLinkLocalFile,
-  onSaveToLinkedFile,
+  sheetWebhookUrl,
+  onSaveSheetWebhookUrl,
   onImportWords,
   onSaveSheetUrl,
   onLoadSampleData,
@@ -63,45 +118,45 @@ export function DataManagerModal({
   const [sheetUrl, setSheetUrl] = useState(
     lastSheetUrl || DEFAULT_GOOGLE_SHEET_URL,
   );
+  const [webhookInput, setWebhookInput] = useState(sheetWebhookUrl);
+  const [showScriptGuide, setShowScriptGuide] = useState(false);
   const [isLoadingSheet, setIsLoadingSheet] = useState(false);
   const [isParsingFile, setIsParsingFile] = useState(false);
-  const [isSavingLinked, setIsSavingLinked] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const canLinkLocalExcel = isLocalExcelSyncSupported();
+
+  useEffect(() => {
+    setWebhookInput(sheetWebhookUrl);
+  }, [sheetWebhookUrl]);
 
   if (!isOpen) return null;
 
-  const handleLinkAndImportExcel = async () => {
-    setIsParsingFile(true);
-    try {
-      const picked = await pickAndLinkLocalExcelFile();
-      if (!picked) return;
-      const parsed = await parseSpreadsheetFile(picked.file);
-      if (parsed.length === 0) {
-        toast.error(
-          "Không tìm thấy từ vựng hợp lệ trong file. Hãy kiểm tra lại các cột chuẩn.",
-        );
-        return;
-      }
-      const summary = await onImportWords(parsed, importMode);
-      onLinkLocalFile(picked.handle);
-      toast.success(
-        `${
-          summary.replaced
-            ? `Đã nạp ${summary.added} từ`
-            : `Đã thêm ${summary.added} từ mới (bỏ qua ${summary.skippedDuplicates} từ trùng)`
-        } và liên kết trực tiếp với ${picked.handle.name}.`,
-      );
-      onClose();
-    } catch (err) {
+  const handleSaveWebhook = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = webhookInput.trim();
+    if (
+      trimmed &&
+      !trimmed.startsWith("https://script.google.com/macros/s/")
+    ) {
       toast.error(
-        err instanceof Error
-          ? `Lỗi đọc/liên kết file: ${err.message}`
-          : "Không thể mở file Excel/CSV.",
+        "URL Apps Script phải bắt đầu bằng https://script.google.com/macros/s/...",
       );
-    } finally {
-      setIsParsingFile(false);
+      return;
+    }
+    onSaveSheetWebhookUrl(trimmed);
+    toast.success(
+      trimmed
+        ? "Đã bật cập nhật trực tiếp từng ô status lên Google Sheet!"
+        : "Đã tắt cập nhật trực tiếp lên Google Sheet.",
+    );
+  };
+
+  const handleCopyScript = async () => {
+    try {
+      await navigator.clipboard.writeText(APPS_SCRIPT_SNIPPET);
+      toast.success("Đã copy đoạn Apps Script!");
+    } catch {
+      toast.error("Không thể copy tự động, hãy bôi đen và copy thủ công.");
     }
   };
 
@@ -306,8 +361,125 @@ export function DataManagerModal({
             </p>
           </form>
 
-          {/* 2. Upload / Link Local File (.xlsx / .csv) */}
-          <div className="space-y-3 rounded-xl border border-dashed border-border bg-background p-4">
+          {/* 1b. Direct 1-cell Status Update to Google Sheets (Apps Script, no API key) */}
+          <form
+            onSubmit={handleSaveWebhook}
+            className="space-y-3 rounded-xl border border-border bg-background p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="gsheet-webhook-url"
+                className="flex items-center gap-2 text-sm font-semibold text-foreground"
+              >
+                <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                Cập nhật trực tiếp từng ô <code>status</code> lên Google Sheet
+                (không cần API key)
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowScriptGuide((v) => !v)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              >
+                <span>Hướng dẫn &amp; Apps Script</span>
+                {showScriptGuide ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                id="gsheet-webhook-url"
+                type="url"
+                value={webhookInput}
+                onChange={(e) => setWebhookInput(e.target.value)}
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="flex-1 rounded-xl border border-border bg-card px-3.5 py-2 text-sm text-foreground outline-none transition-colors focus:border-primary"
+              />
+              <div className="flex gap-1.5">
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>Lưu URL</span>
+                </button>
+                {sheetWebhookUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWebhookInput("");
+                      onSaveSheetWebhookUrl("");
+                      toast.info("Đã ngắt kết nối cập nhật Google Sheet.");
+                    }}
+                    className="inline-flex items-center justify-center gap-1 rounded-xl border border-border bg-card px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    <Unlink className="h-3.5 w-3.5" />
+                    <span>Tắt</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <p className="text-xs text-muted-foreground">
+              {sheetWebhookUrl ? (
+                <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                  Đang bật: Khi bạn bấm Pass / Later / FALSE cho 1 từ, app sẽ
+                  chỉ đổi đúng 1 ô status của từ đó trên Google Sheet (giữ
+                  nguyên toàn bộ format &amp; Version History).
+                </span>
+              ) : (
+                "Chỉ sửa đúng 1 ô status của từ bạn bấm (không ghi đè cả file, giữ nguyên diff & Version History trên Google Sheets)."
+              )}
+            </p>
+
+            {showScriptGuide && (
+              <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3 text-xs">
+                <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
+                  <li>
+                    Mở Google Sheet của bạn → chọn{" "}
+                    <strong className="text-foreground">
+                      Extensions → Apps Script
+                    </strong>
+                    .
+                  </li>
+                  <li>
+                    Dán đoạn code bên dưới vào, bấm{" "}
+                    <strong className="text-foreground">
+                      Deploy → New deployment → Web app
+                    </strong>
+                    .
+                  </li>
+                  <li>
+                    Chọn <strong className="text-foreground">Execute as: Me</strong>{" "}
+                    và{" "}
+                    <strong className="text-foreground">
+                      Who has access: Anyone
+                    </strong>{" "}
+                    → bấm Deploy → copy URL <code>.../exec</code> dán vào ô trên.
+                  </li>
+                </ol>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={handleCopyScript}
+                    className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-xs hover:bg-accent"
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>Copy code</span>
+                  </button>
+                  <pre className="max-h-52 overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-[11px] leading-relaxed text-foreground">
+                    {APPS_SCRIPT_SNIPPET}
+                  </pre>
+                </div>
+              </div>
+            )}
+          </form>
+
+          {/* 2. Upload File (.xlsx / .csv) */}
+          <div className="rounded-xl border border-dashed border-border bg-background p-4">
             <div className="flex flex-col items-center justify-between gap-3 sm:flex-row">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
@@ -315,7 +487,7 @@ export function DataManagerModal({
                 </div>
                 <div>
                   <p className="text-sm font-semibold text-foreground">
-                    File Excel (.xlsx) hoặc CSV (.csv) trên máy
+                    Upload file Excel (.xlsx) hoặc CSV (.csv)
                   </p>
                   <p className="text-xs text-muted-foreground">
                     Cột: STT, Từ vựng, Level, Từ loại, Phát âm (US), Tiếng âm
@@ -330,85 +502,20 @@ export function DataManagerModal({
                 onChange={handleFileChange}
                 className="hidden"
               />
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
-                {canLinkLocalExcel && (
-                  <button
-                    type="button"
-                    disabled={isParsingFile}
-                    onClick={handleLinkAndImportExcel}
-                    className="inline-flex items-center gap-2 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
-                  >
-                    {isParsingFile ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Link2 className="h-4 w-4" />
-                    )}
-                    <span>Mở &amp; đồng bộ trực tiếp</span>
-                  </button>
+              <button
+                type="button"
+                disabled={isParsingFile}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-border bg-card px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-60"
+              >
+                {isParsingFile ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="h-4 w-4" />
                 )}
-                <button
-                  type="button"
-                  disabled={isParsingFile}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-60"
-                >
-                  {isParsingFile ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Upload className="h-4 w-4" />
-                  )}
-                  <span>Chỉ nhập file</span>
-                </button>
-              </div>
+                <span>Chọn file</span>
+              </button>
             </div>
-
-            {linkedFileName ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs">
-                <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <span>
-                    Đang liên kết <strong>{linkedFileName}</strong> — mỗi khi
-                    bạn đổi trạng thái sẽ tự ghi lại vào file này.
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={isSavingLinked}
-                    onClick={async () => {
-                      setIsSavingLinked(true);
-                      try {
-                        await onSaveToLinkedFile();
-                      } finally {
-                        setIsSavingLinked(false);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md border border-emerald-600/40 bg-background px-2 py-1 font-semibold text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    <span>{isSavingLinked ? "Đang lưu..." : "Lưu ngay"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onLinkLocalFile(null);
-                      toast.info("Đã hủy liên kết file Excel cục bộ.");
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 font-medium text-muted-foreground hover:text-foreground"
-                  >
-                    <Unlink className="h-3.5 w-3.5" />
-                    <span>Hủy</span>
-                  </button>
-                </div>
-              </div>
-            ) : canLinkLocalExcel ? (
-              <p className="text-[11px] text-muted-foreground">
-                Mẹo: Chọn <strong>Mở &amp; đồng bộ trực tiếp</strong> (Chrome /
-                Edge, không cần API key) để khi bạn cập nhật trạng thái trong
-                app sẽ tự ghi ngược vào chính file Excel đó (nhớ đóng file trong
-                Microsoft Excel trước khi ghi).
-              </p>
-            ) : null}
           </div>
 
           {/* 3. Sample Data + Export + Clear */}

@@ -9,11 +9,13 @@ const LS_SETTINGS_KEY = "vocab-master-settings-v1";
 export interface AppSettings {
   autoPlayAudio: boolean;
   lastSheetUrl: string;
+  sheetWebhookUrl: string;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
   autoPlayAudio: true,
   lastSheetUrl: "",
+  sheetWebhookUrl: "",
 };
 
 function isIndexedDBAvailable(): boolean {

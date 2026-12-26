@@ -122,3 +122,104 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
+
+function isValidAppsScriptUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname === "script.google.com" &&
+      parsed.pathname.startsWith("/macros/s/")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function POST(request: NextRequest) {
+  let body: {
+    webhookUrl?: string;
+    word?: string;
+    status?: string;
+    gid?: string;
+  };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return NextResponse.json(
+      { error: "Dữ liệu JSON không hợp lệ." },
+      { status: 400 },
+    );
+  }
+
+  const webhookUrl = body.webhookUrl?.trim() ?? "";
+  const word = body.word?.trim() ?? "";
+  const status = body.status ?? "";
+  const gid = body.gid?.trim() ?? "";
+
+  if (!isValidAppsScriptUrl(webhookUrl)) {
+    return NextResponse.json(
+      {
+        error:
+          "URL Apps Script không hợp lệ. Phải có dạng https://script.google.com/macros/s/.../exec",
+      },
+      { status: 400 },
+    );
+  }
+
+  if (!word) {
+    return NextResponse.json(
+      { error: "Thiếu từ vựng cần cập nhật." },
+      { status: 400 },
+    );
+  }
+
+  try {
+    const response = await fetch(webhookUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ word, status, gid }),
+      redirect: "follow",
+      cache: "no-store",
+    });
+
+    const text = await response.text();
+    let parsed: { ok?: boolean; error?: string; row?: number } | null = null;
+    try {
+      parsed = JSON.parse(text) as {
+        ok?: boolean;
+        error?: string;
+        row?: number;
+      };
+    } catch {
+      // Apps Script may return HTML if not deployed with "Anyone" access
+    }
+
+    if (!response.ok || !parsed) {
+      return NextResponse.json(
+        {
+          error:
+            "Apps Script không trả về JSON hợp lệ. Hãy kiểm tra đã Deploy dạng Web App với quyền 'Anyone' chưa.",
+        },
+        { status: 502 },
+      );
+    }
+
+    if (!parsed.ok) {
+      return NextResponse.json(
+        { error: parsed.error ?? "Không tìm thấy từ trong Google Sheet." },
+        { status: 404 },
+      );
+    }
+
+    return NextResponse.json(parsed, { status: 200 });
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : "Lỗi kết nối tới Google Apps Script.";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
