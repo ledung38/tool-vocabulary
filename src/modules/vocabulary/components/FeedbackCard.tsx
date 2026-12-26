@@ -159,6 +159,11 @@ export function FeedbackCard({
         <div className="flex flex-col items-start justify-between gap-4 border-b border-border pb-5 sm:flex-row sm:items-center">
           <div>
             <div className="flex flex-wrap items-center gap-2">
+              {item.stt > 0 && (
+                <span className="rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs font-semibold text-muted-foreground">
+                  #{item.stt}
+                </span>
+              )}
               <h2 className="text-3xl font-extrabold tracking-tight text-foreground">
                 {item.word}
               </h2>

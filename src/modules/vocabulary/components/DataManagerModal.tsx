@@ -2,18 +2,26 @@
 
 import React, { useRef, useState } from "react";
 import {
+  CheckCircle2,
   Download,
   FileSpreadsheet,
   Link2,
   Loader2,
+  Save,
   Sparkles,
   Trash2,
+  Unlink,
   Upload,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { DEFAULT_GOOGLE_SHEET_URL } from "../constants";
 import { ImportSummary, VocabItem } from "../types";
+import {
+  isLocalExcelSyncSupported,
+  LocalExcelFileHandle,
+  pickAndLinkLocalExcelFile,
+} from "../utils/excelFileSync";
 import {
   exportVocabToCsv,
   exportVocabToXlsx,
@@ -26,6 +34,9 @@ interface DataManagerModalProps {
   onClose: () => void;
   words: VocabItem[];
   lastSheetUrl: string;
+  linkedFileName: string | null;
+  onLinkLocalFile: (handle: LocalExcelFileHandle | null) => void;
+  onSaveToLinkedFile: () => Promise<void>;
   onImportWords: (
     incoming: VocabItem[],
     mode: "merge" | "replace",
@@ -40,6 +51,9 @@ export function DataManagerModal({
   onClose,
   words,
   lastSheetUrl,
+  linkedFileName,
+  onLinkLocalFile,
+  onSaveToLinkedFile,
   onImportWords,
   onSaveSheetUrl,
   onLoadSampleData,
@@ -51,10 +65,45 @@ export function DataManagerModal({
   );
   const [isLoadingSheet, setIsLoadingSheet] = useState(false);
   const [isParsingFile, setIsParsingFile] = useState(false);
+  const [isSavingLinked, setIsSavingLinked] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const canLinkLocalExcel = isLocalExcelSyncSupported();
 
   if (!isOpen) return null;
+
+  const handleLinkAndImportExcel = async () => {
+    setIsParsingFile(true);
+    try {
+      const picked = await pickAndLinkLocalExcelFile();
+      if (!picked) return;
+      const parsed = await parseSpreadsheetFile(picked.file);
+      if (parsed.length === 0) {
+        toast.error(
+          "Không tìm thấy từ vựng hợp lệ trong file. Hãy kiểm tra lại các cột chuẩn.",
+        );
+        return;
+      }
+      const summary = await onImportWords(parsed, importMode);
+      onLinkLocalFile(picked.handle);
+      toast.success(
+        `${
+          summary.replaced
+            ? `Đã nạp ${summary.added} từ`
+            : `Đã thêm ${summary.added} từ mới (bỏ qua ${summary.skippedDuplicates} từ trùng)`
+        } và liên kết trực tiếp với ${picked.handle.name}.`,
+      );
+      onClose();
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? `Lỗi đọc/liên kết file: ${err.message}`
+          : "Không thể mở file Excel/CSV.",
+      );
+    } finally {
+      setIsParsingFile(false);
+    }
+  };
 
   const handleFileChange = async (
     event: React.ChangeEvent<HTMLInputElement>,
@@ -257,8 +306,8 @@ export function DataManagerModal({
             </p>
           </form>
 
-          {/* 2. Upload File (.xlsx / .csv) */}
-          <div className="rounded-xl border border-dashed border-border bg-background p-4">
+          {/* 2. Upload / Link Local File (.xlsx / .csv) */}
+          <div className="space-y-3 rounded-xl border border-dashed border-border bg-background p-4">
             <div className="flex flex-col items-center justify-between gap-3 sm:flex-row">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
@@ -266,10 +315,10 @@ export function DataManagerModal({
                 </div>
                 <div>
                   <p className="text-sm font-semibold text-foreground">
-                    Upload file Excel (.xlsx) hoặc CSV (.csv)
+                    File Excel (.xlsx) hoặc CSV (.csv) trên máy
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    10 cột: Từ vựng, Level, Từ loại, Phát âm (US), Tiếng âm
+                    Cột: STT, Từ vựng, Level, Từ loại, Phát âm (US), Tiếng âm
                     (VN), Nghĩa, Hoàn cảnh, Đồng/Trái nghĩa, Ví dụ, status
                   </p>
                 </div>
@@ -281,20 +330,85 @@ export function DataManagerModal({
                 onChange={handleFileChange}
                 className="hidden"
               />
-              <button
-                type="button"
-                disabled={isParsingFile}
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-border bg-card px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-60"
-              >
-                {isParsingFile ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Upload className="h-4 w-4" />
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {canLinkLocalExcel && (
+                  <button
+                    type="button"
+                    disabled={isParsingFile}
+                    onClick={handleLinkAndImportExcel}
+                    className="inline-flex items-center gap-2 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
+                  >
+                    {isParsingFile ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Link2 className="h-4 w-4" />
+                    )}
+                    <span>Mở &amp; đồng bộ trực tiếp</span>
+                  </button>
                 )}
-                <span>Chọn file</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={isParsingFile}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-60"
+                >
+                  {isParsingFile ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Upload className="h-4 w-4" />
+                  )}
+                  <span>Chỉ nhập file</span>
+                </button>
+              </div>
             </div>
+
+            {linkedFileName ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs">
+                <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>
+                    Đang liên kết <strong>{linkedFileName}</strong> — mỗi khi
+                    bạn đổi trạng thái sẽ tự ghi lại vào file này.
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isSavingLinked}
+                    onClick={async () => {
+                      setIsSavingLinked(true);
+                      try {
+                        await onSaveToLinkedFile();
+                      } finally {
+                        setIsSavingLinked(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-600/40 bg-background px-2 py-1 font-semibold text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>{isSavingLinked ? "Đang lưu..." : "Lưu ngay"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onLinkLocalFile(null);
+                      toast.info("Đã hủy liên kết file Excel cục bộ.");
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    <Unlink className="h-3.5 w-3.5" />
+                    <span>Hủy</span>
+                  </button>
+                </div>
+              </div>
+            ) : canLinkLocalExcel ? (
+              <p className="text-[11px] text-muted-foreground">
+                Mẹo: Chọn <strong>Mở &amp; đồng bộ trực tiếp</strong> (Chrome /
+                Edge, không cần API key) để khi bạn cập nhật trạng thái trong
+                app sẽ tự ghi ngược vào chính file Excel đó (nhớ đóng file trong
+                Microsoft Excel trước khi ghi).
+              </p>
+            ) : null}
           </div>
 
           {/* 3. Sample Data + Export + Clear */}

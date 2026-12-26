@@ -3,6 +3,8 @@ export type VocabStatus = "Pass" | "FALSE" | "Later" | "";
 export interface VocabItem {
   /** Normalized unique identifier (lowercase trimmed word) */
   id: string;
+  /** 0. Số thứ tự (STT) từ file Excel/CSV */
+  stt: number;
   /** 1. Từ vựng */
   word: string;
   /** 2. Level (A1, A2, B1, B2, C1, ...) */
@@ -35,6 +37,8 @@ export interface FilterConfig {
   levels: string[];
   statuses: StatusFilterValue[];
   partsOfSpeech: string[];
+  /** Optional starting STT (inclusive). Null means no lower bound. */
+  startStt: number | null;
   shuffle: boolean;
   /** 0 means unlimited (all matching words) */
   limit: number;

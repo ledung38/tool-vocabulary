@@ -4,6 +4,7 @@ import React, { useCallback, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
   Award,
   CheckCircle2,
   RotateCcw,
@@ -23,12 +24,14 @@ import { HangmanCompletePayload, HangmanQuiz } from "./HangmanQuiz";
 
 interface QuizSessionProps {
   deck: VocabItem[];
+  nextBatchWords: VocabItem[];
   mode: QuizMode;
   autoPlayAudio: boolean;
   onToggleAutoPlay: () => void;
   onUpdateWordStatus: (id: string, status: VocabStatus) => Promise<void>;
   onExit: () => void;
   onRetryDeck: (words: VocabItem[]) => void;
+  onStartNextBatch: () => void;
 }
 
 interface ActiveCompletion {
@@ -40,12 +43,14 @@ interface ActiveCompletion {
 
 export function QuizSession({
   deck,
+  nextBatchWords,
   mode,
   autoPlayAudio,
   onToggleAutoPlay,
   onUpdateWordStatus,
   onExit,
   onRetryDeck,
+  onStartNextBatch,
 }: QuizSessionProps) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [completion, setCompletion] = useState<ActiveCompletion | null>(null);
@@ -181,7 +186,24 @@ export function QuizSession({
             </div>
           </div>
 
-          <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
+          <div className="mt-7 flex flex-col flex-wrap justify-center gap-3 sm:flex-row">
+            {nextBatchWords.length > 0 && (
+              <button
+                type="button"
+                onClick={onStartNextBatch}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition-opacity hover:opacity-90"
+              >
+                <span>
+                  Học tiếp {nextBatchWords.length} từ mới kế tiếp (STT{" "}
+                  {nextBatchWords[0].stt}
+                  {nextBatchWords.length > 1
+                    ? `–${nextBatchWords[nextBatchWords.length - 1].stt}`
+                    : ""}
+                  )
+                </span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            )}
             {retryCandidates.length > 0 && (
               <button
                 type="button"

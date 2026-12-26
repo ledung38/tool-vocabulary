@@ -4,6 +4,7 @@ export const DEFAULT_GOOGLE_SHEET_URL =
   "https://docs.google.com/spreadsheets/d/1QnraxOS4pQKtuRdrjnMMFvdOYG0tdLnrkxETL3amOHM/edit?gid=1078871521#gid=1078871521";
 
 export const EXPORT_HEADERS = [
+  "STT",
   "Từ vựng",
   "Level",
   "Từ loại",
@@ -39,10 +40,12 @@ export function normalizeStatus(raw: unknown): VocabStatus {
   if (val === "pass" || val === "true" || val === "done") return "Pass";
   if (val === "false" || val === "fail") return "FALSE";
   if (val === "later" || val === "review") return "Later";
+  if (val === "" || val === "chưa học" || val === "chua hoc" || val === "unset")
+    return "";
   return "";
 }
 
-const RAW_SAMPLE_DATA: Omit<VocabItem, "id" | "updatedAt">[] = [
+const RAW_SAMPLE_DATA: Omit<VocabItem, "id" | "stt" | "updatedAt">[] = [
   {
     word: "blue",
     level: "A1",
@@ -203,6 +206,7 @@ export function createSampleVocabData(): VocabItem[] {
   return RAW_SAMPLE_DATA.map((item, idx) => ({
     ...item,
     id: normalizeWordId(item.word),
+    stt: idx + 1,
     updatedAt: now - idx * 1000,
   }));
 }

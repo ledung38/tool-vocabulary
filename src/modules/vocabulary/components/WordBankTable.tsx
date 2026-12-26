@@ -31,6 +31,7 @@ export function WordBankTable({
       }
       if (!q) return true;
       return (
+        String(w.stt).includes(q) ||
         w.word.toLowerCase().includes(q) ||
         w.meaning.toLowerCase().includes(q) ||
         w.level.toLowerCase().includes(q) ||
@@ -111,6 +112,7 @@ export function WordBankTable({
             <table className="w-full text-left text-sm">
               <thead className="border-b border-border bg-muted/50 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 <tr>
+                  <th className="w-16 px-3 py-3 text-center">STT</th>
                   <th className="px-4 py-3">Từ vựng</th>
                   <th className="px-3 py-3">Level</th>
                   <th className="px-3 py-3">Từ loại</th>
@@ -124,6 +126,9 @@ export function WordBankTable({
                     key={item.id}
                     className="transition-colors hover:bg-muted/30"
                   >
+                    <td className="px-3 py-3 text-center font-mono text-xs font-semibold text-muted-foreground">
+                      {item.stt}
+                    </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
                         <button

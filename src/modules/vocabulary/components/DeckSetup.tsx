@@ -110,13 +110,23 @@ export function DeckSetup({
       levels: [],
       statuses: [],
       partsOfSpeech: [],
+      startStt: null,
     });
   };
 
-  const sessionCount =
-    filter.limit > 0
-      ? Math.min(filteredWords.length, filter.limit)
-      : filteredWords.length;
+  const sessionPreview = useMemo(() => {
+    return filter.limit > 0
+      ? filteredWords.slice(0, filter.limit)
+      : filteredWords;
+  }, [filteredWords, filter.limit]);
+
+  const sessionCount = sessionPreview.length;
+  const sttRangeLabel =
+    sessionPreview.length > 0
+      ? sessionPreview.length === 1
+        ? `STT ${sessionPreview[0].stt}`
+        : `STT ${sessionPreview[0].stt} – ${sessionPreview[sessionPreview.length - 1].stt}`
+      : null;
 
   // Empty state
   if (words.length === 0) {
@@ -237,7 +247,8 @@ export function DeckSetup({
           </div>
           {(filter.levels.length > 0 ||
             filter.statuses.length > 0 ||
-            filter.partsOfSpeech.length > 0) && (
+            filter.partsOfSpeech.length > 0 ||
+            filter.startStt !== null) && (
             <button
               type="button"
               onClick={resetFilters}
@@ -330,6 +341,49 @@ export function DeckSetup({
             </div>
           )}
 
+          {/* Start STT Filter */}
+          <div>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Bắt đầu từ STT (bỏ trống = từ đầu)
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="number"
+                min={1}
+                inputMode="numeric"
+                value={filter.startStt ?? ""}
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (!raw) {
+                    onFilterChange({ ...filter, startStt: null });
+                    return;
+                  }
+                  const parsed = Number.parseInt(raw, 10);
+                  onFilterChange({
+                    ...filter,
+                    startStt: Number.isFinite(parsed) && parsed > 0 ? parsed : null,
+                  });
+                }}
+                placeholder="VD: 150"
+                className="w-36 rounded-xl border border-border bg-background px-3.5 py-1.5 text-sm font-medium text-foreground outline-none transition-colors focus:border-primary"
+              />
+              {filter.startStt !== null && (
+                <button
+                  type="button"
+                  onClick={() => onFilterChange({ ...filter, startStt: null })}
+                  className="rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                >
+                  Xóa STT
+                </button>
+              )}
+              {filter.startStt !== null && sttRangeLabel && (
+                <span className="text-xs text-muted-foreground">
+                  Sẽ lấy: <strong className="text-primary">{sttRangeLabel}</strong>
+                </span>
+              )}
+            </div>
+          </div>
+
           {/* Session Options: Shuffle + Limit */}
           <div className="flex flex-col justify-between gap-4 border-t border-border pt-4 sm:flex-row sm:items-center">
             {/* Shuffle toggle */}
@@ -384,8 +438,14 @@ export function DeckSetup({
           </p>
           <p className="text-xs text-muted-foreground">
             Phiên học này sẽ gồm{" "}
-            <strong className="text-foreground">{sessionCount} từ</strong> theo
-            chế độ{" "}
+            <strong className="text-foreground">{sessionCount} từ</strong>
+            {sttRangeLabel ? (
+              <>
+                {" "}
+                (<strong className="text-foreground">{sttRangeLabel}</strong>)
+              </>
+            ) : null}{" "}
+            theo chế độ{" "}
             <strong>
               {filter.mode === "vi-to-en" ? "Việt → Anh" : "Anh → Việt"}
             </strong>

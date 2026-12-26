@@ -56,21 +56,35 @@ function writeLocalFallback(items: VocabItem[]): void {
   }
 }
 
+function normalizeAndSortWords(raw: VocabItem[]): VocabItem[] {
+  const sorted = [...raw].sort((a, b) => {
+    const sa = typeof a.stt === "number" && a.stt > 0 ? a.stt : Number.MAX_SAFE_INTEGER;
+    const sb = typeof b.stt === "number" && b.stt > 0 ? b.stt : Number.MAX_SAFE_INTEGER;
+    if (sa !== sb) return sa - sb;
+    return a.word.localeCompare(b.word);
+  });
+  return sorted.map((w, idx) => ({
+    ...w,
+    stt: typeof w.stt === "number" && w.stt > 0 ? w.stt : idx + 1,
+  }));
+}
+
 export async function getAllWords(): Promise<VocabItem[]> {
   if (!isIndexedDBAvailable()) {
-    return readLocalFallback();
+    return normalizeAndSortWords(readLocalFallback());
   }
   try {
     const db = await openDB();
-    return await new Promise<VocabItem[]>((resolve, reject) => {
+    const list = await new Promise<VocabItem[]>((resolve, reject) => {
       const tx = db.transaction(STORE_WORDS, "readonly");
       const store = tx.objectStore(STORE_WORDS);
       const req = store.getAll();
       req.onsuccess = () => resolve((req.result as VocabItem[]) ?? []);
       req.onerror = () => reject(req.error);
     });
+    return normalizeAndSortWords(list);
   } catch {
-    return readLocalFallback();
+    return normalizeAndSortWords(readLocalFallback());
   }
 }
 

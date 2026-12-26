@@ -3,6 +3,7 @@ import { EXPORT_HEADERS, normalizeStatus, normalizeWordId } from "../constants";
 import { ImportSummary, VocabItem } from "../types";
 
 type ColumnKey =
+  | "stt"
   | "word"
   | "level"
   | "partOfSpeech"
@@ -14,7 +15,20 @@ type ColumnKey =
   | "example"
   | "status";
 
+const EXACT_ONLY_ALIASES = new Set(["stt", "no", "no.", "#", "us", "vn", "pos"]);
+
 const HEADER_ALIASES: Record<ColumnKey, string[]> = {
+  stt: [
+    "stt",
+    "số thứ tự",
+    "so thu tu",
+    "thứ tự",
+    "thu tu",
+    "no",
+    "no.",
+    "#",
+    "index",
+  ],
   word: ["từ vựng", "tu vung", "word", "vocabulary", "vocab", "term"],
   level: ["level", "trình độ", "trinh do", "cefr"],
   partOfSpeech: [
@@ -74,39 +88,57 @@ function normalizeHeader(value: unknown): string {
     .replace(/\s+/g, " ");
 }
 
-function detectColumnMapping(headerRow: unknown[]): Record<ColumnKey, number> {
+function matchesAlias(header: string, alias: string): boolean {
+  if (EXACT_ONLY_ALIASES.has(alias)) {
+    return header === alias;
+  }
+  return header === alias || header.includes(alias);
+}
+
+function detectColumnMapping(
+  headerRow: unknown[],
+  sampleDataRow?: unknown[],
+): Partial<Record<ColumnKey, number>> {
   const mapping: Partial<Record<ColumnKey, number>> = {};
   const normalizedHeaders = headerRow.map(normalizeHeader);
 
   (Object.keys(HEADER_ALIASES) as ColumnKey[]).forEach((key) => {
     const aliases = HEADER_ALIASES[key];
     const index = normalizedHeaders.findIndex((h) =>
-      aliases.some((alias) => h === alias || h.includes(alias)),
+      aliases.some((alias) => matchesAlias(h, alias)),
     );
     if (index !== -1) {
       mapping[key] = index;
     }
   });
 
-  // Fallback to positional 10-column schema if headers are missing/custom
+  // Fallback to positional schema if headers are missing/custom
   const matchedCount = Object.keys(mapping).length;
   if (matchedCount < 2) {
     const positional: Partial<Record<ColumnKey, number>> = {};
+    const firstCell = String(sampleDataRow?.[0] ?? "").trim();
+    const startsWithNumber = /^\d+$/.test(firstCell);
+    const offset = startsWithNumber ? 1 : 0;
+    if (startsWithNumber) {
+      positional.stt = 0;
+    }
     POSITIONAL_KEYS.forEach((key, idx) => {
-      positional[key] = idx;
+      positional[key] = idx + offset;
     });
-    return positional as Record<ColumnKey, number>;
+    return positional;
   }
 
-  // Fill any unmapped columns positionally if not already used
+  // Fill any unmapped non-stt columns positionally if not already used
   const usedIndices = new Set(Object.values(mapping));
+  const offset = mapping.stt === 0 ? 1 : 0;
   POSITIONAL_KEYS.forEach((key, idx) => {
-    if (mapping[key] === undefined && !usedIndices.has(idx)) {
-      mapping[key] = idx;
+    const candidateIdx = idx + offset;
+    if (mapping[key] === undefined && !usedIndices.has(candidateIdx)) {
+      mapping[key] = candidateIdx;
     }
   });
 
-  return mapping as Record<ColumnKey, number>;
+  return mapping;
 }
 
 function cellToString(row: unknown[], index: number | undefined): string {
@@ -131,7 +163,6 @@ function parseRowsToVocab(rows: unknown[][]): VocabItem[] {
   if (headerRowIdx >= rows.length) return [];
 
   const headerRow = rows[headerRowIdx];
-  const mapping = detectColumnMapping(headerRow);
 
   // Check if headerRow is actually data (no recognized header text)
   const looksLikeHeader = headerRow.some((cell) => {
@@ -139,13 +170,16 @@ function parseRowsToVocab(rows: unknown[][]): VocabItem[] {
     return (
       HEADER_ALIASES.word.includes(h) ||
       HEADER_ALIASES.meaning.includes(h) ||
-      HEADER_ALIASES.level.includes(h)
+      HEADER_ALIASES.level.includes(h) ||
+      HEADER_ALIASES.stt.includes(h)
     );
   });
 
   const startIdx = looksLikeHeader ? headerRowIdx + 1 : headerRowIdx;
+  const mapping = detectColumnMapping(headerRow, rows[startIdx]);
   const now = Date.now();
   const seen = new Map<string, VocabItem>();
+  let seq = 0;
 
   for (let i = startIdx; i < rows.length; i++) {
     const row = rows[i];
@@ -157,8 +191,14 @@ function parseRowsToVocab(rows: unknown[][]): VocabItem[] {
     const id = normalizeWordId(word);
     if (!id || seen.has(id)) continue;
 
+    seq++;
+    const rawStt = cellToString(row, mapping.stt);
+    const parsedStt = rawStt ? Number.parseInt(rawStt, 10) : Number.NaN;
+    const stt = Number.isFinite(parsedStt) && parsedStt > 0 ? parsedStt : seq;
+
     const item: VocabItem = {
       id,
+      stt,
       word,
       level: cellToString(row, mapping.level).toUpperCase() || "Khác",
       partOfSpeech: cellToString(row, mapping.partOfSpeech),
@@ -175,7 +215,7 @@ function parseRowsToVocab(rows: unknown[][]): VocabItem[] {
     seen.set(id, item);
   }
 
-  return Array.from(seen.values());
+  return Array.from(seen.values()).sort((a, b) => a.stt - b.stt);
 }
 
 export async function parseSpreadsheetFile(file: File): Promise<VocabItem[]> {
@@ -248,7 +288,7 @@ export function mergeVocabLists(
   }
 
   return {
-    items: Array.from(map.values()),
+    items: Array.from(map.values()).sort((a, b) => (a.stt ?? 0) - (b.stt ?? 0)),
     summary: {
       totalParsed: incoming.length,
       added,
@@ -258,10 +298,21 @@ export function mergeVocabLists(
   };
 }
 
-function toExportRows(items: VocabItem[]): string[][] {
+function sortByStt(items: VocabItem[]): VocabItem[] {
+  return [...items].sort((a, b) => {
+    const sa = a.stt ?? Number.MAX_SAFE_INTEGER;
+    const sb = b.stt ?? Number.MAX_SAFE_INTEGER;
+    if (sa !== sb) return sa - sb;
+    return a.word.localeCompare(b.word);
+  });
+}
+
+function toExportRows(items: VocabItem[]): (string | number)[][] {
+  const sorted = sortByStt(items);
   return [
     [...EXPORT_HEADERS],
-    ...items.map((w) => [
+    ...sorted.map((w, idx) => [
+      w.stt && w.stt > 0 ? w.stt : idx + 1,
       w.word,
       w.level === "Khác" ? "" : w.level,
       w.partOfSpeech,
@@ -276,9 +327,10 @@ function toExportRows(items: VocabItem[]): string[][] {
   ];
 }
 
-export function exportVocabToXlsx(items: VocabItem[], filename?: string): void {
+function buildWorkbook(items: VocabItem[]): XLSX.WorkBook {
   const worksheet = XLSX.utils.aoa_to_sheet(toExportRows(items));
   worksheet["!cols"] = [
+    { wch: 7 },
     { wch: 22 },
     { wch: 8 },
     { wch: 12 },
@@ -292,13 +344,31 @@ export function exportVocabToXlsx(items: VocabItem[], filename?: string): void {
   ];
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "Vocabulary");
+  return workbook;
+}
+
+export function buildVocabXlsxBuffer(items: VocabItem[]): Uint8Array {
+  const workbook = buildWorkbook(items);
+  const raw = XLSX.write(workbook, {
+    type: "array",
+    bookType: "xlsx",
+  }) as ArrayBuffer | Uint8Array | number[];
+  return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+}
+
+export function buildVocabCsvContent(items: VocabItem[]): string {
+  const worksheet = XLSX.utils.aoa_to_sheet(toExportRows(items));
+  return "\uFEFF" + XLSX.utils.sheet_to_csv(worksheet);
+}
+
+export function exportVocabToXlsx(items: VocabItem[], filename?: string): void {
+  const workbook = buildWorkbook(items);
   const dateStamp = new Date().toISOString().slice(0, 10);
   XLSX.writeFile(workbook, filename ?? `vocabulary-${dateStamp}.xlsx`);
 }
 
 export function exportVocabToCsv(items: VocabItem[], filename?: string): void {
-  const worksheet = XLSX.utils.aoa_to_sheet(toExportRows(items));
-  const csvContent = "\uFEFF" + XLSX.utils.sheet_to_csv(worksheet);
+  const csvContent = buildVocabCsvContent(items);
   const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");

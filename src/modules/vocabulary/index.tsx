@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { DataManagerModal } from "./components/DataManagerModal";
@@ -25,6 +25,10 @@ import {
   updateWordStatusInDB,
   upsertWords,
 } from "./utils/db";
+import {
+  LocalExcelFileHandle,
+  writeVocabToLinkedExcel,
+} from "./utils/excelFileSync";
 import { mergeVocabLists, parseCsvText } from "./utils/spreadsheet";
 
 function shuffleArray<T>(list: T[]): T[] {
@@ -45,13 +49,18 @@ export function VocabularyApp() {
 
   const [autoPlayAudio, setAutoPlayAudio] = useState(true);
   const [lastSheetUrl, setLastSheetUrl] = useState("");
+  const [linkedFileHandle, setLinkedFileHandle] =
+    useState<LocalExcelFileHandle | null>(null);
+  const wordsRef = useRef<VocabItem[]>(words);
+  wordsRef.current = words;
 
   const [filter, setFilter] = useState<FilterConfig>({
     levels: [],
     statuses: [],
     partsOfSpeech: [],
+    startStt: null,
     shuffle: true,
-    limit: 20,
+    limit: 10,
     mode: "vi-to-en",
   });
 
@@ -169,16 +178,29 @@ export function VocabularyApp() {
     setActiveDeck(null);
   }, []);
 
+  const handleSaveToLinkedFile = useCallback(async () => {
+    if (!linkedFileHandle) return;
+    const res = await writeVocabToLinkedExcel(
+      linkedFileHandle,
+      wordsRef.current,
+    );
+    if (res.ok) {
+      toast.success(`Đã lưu trạng thái mới nhất vào ${linkedFileHandle.name}.`);
+    } else {
+      toast.error(res.error);
+    }
+  }, [linkedFileHandle]);
+
   const handleUpdateWordStatus = useCallback(
     async (id: string, status: VocabStatus) => {
       const updated = await updateWordStatusInDB(id, status);
-      setWords((prev) =>
-        prev.map((w) =>
-          w.id === id
-            ? (updated ?? { ...w, status, updatedAt: Date.now() })
-            : w,
-        ),
+      const nextWords = wordsRef.current.map((w) =>
+        w.id === id
+          ? (updated ?? { ...w, status, updatedAt: Date.now() })
+          : w,
       );
+      wordsRef.current = nextWords;
+      setWords(nextWords);
       setActiveDeck((prev) =>
         prev
           ? prev.map((w) =>
@@ -188,42 +210,81 @@ export function VocabularyApp() {
             )
           : null,
       );
-    },
-    [],
-  );
 
-  // Compute filtered words according to DeckSetup filters
-  const filteredWords = useMemo(() => {
-    return words.filter((w) => {
-      if (filter.levels.length > 0 && !filter.levels.includes(w.level)) {
-        return false;
-      }
-      if (filter.statuses.length > 0) {
-        const mappedStatus: StatusFilterValue =
-          w.status === "" ? "UNSET" : w.status;
-        if (!filter.statuses.includes(mappedStatus)) {
-          return false;
+      if (linkedFileHandle) {
+        const res = await writeVocabToLinkedExcel(linkedFileHandle, nextWords);
+        if (!res.ok) {
+          toast.error(`Chưa ghi được vào ${linkedFileHandle.name}: ${res.error}`);
         }
       }
-      if (
-        filter.partsOfSpeech.length > 0 &&
-        !filter.partsOfSpeech.includes(w.partOfSpeech.trim())
-      ) {
-        return false;
-      }
-      return true;
-    });
+    },
+    [linkedFileHandle],
+  );
+
+  // Base filtered words (without startStt) sorted by STT ascending
+  const baseFilteredWords = useMemo(() => {
+    return words
+      .filter((w) => {
+        if (filter.levels.length > 0 && !filter.levels.includes(w.level)) {
+          return false;
+        }
+        if (filter.statuses.length > 0) {
+          const mappedStatus: StatusFilterValue =
+            w.status === "" ? "UNSET" : w.status;
+          if (!filter.statuses.includes(mappedStatus)) {
+            return false;
+          }
+        }
+        if (
+          filter.partsOfSpeech.length > 0 &&
+          !filter.partsOfSpeech.includes(w.partOfSpeech.trim())
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.stt - b.stt);
   }, [words, filter.levels, filter.statuses, filter.partsOfSpeech]);
+
+  // Compute filtered words according to DeckSetup filters (including startStt)
+  const filteredWords = useMemo(() => {
+    if (filter.startStt === null) return baseFilteredWords;
+    return baseFilteredWords.filter((w) => w.stt >= filter.startStt!);
+  }, [baseFilteredWords, filter.startStt]);
 
   const handleStartQuiz = useCallback(() => {
     if (filteredWords.length === 0) return;
-    const ordered = filter.shuffle
-      ? shuffleArray(filteredWords)
-      : [...filteredWords];
-    const sliced = filter.limit > 0 ? ordered.slice(0, filter.limit) : ordered;
-    setActiveDeck(sliced);
+    // Slice in STT order first so startStt + limit selects the exact STT batch,
+    // then shuffle within that batch if Shuffle is enabled.
+    const batch =
+      filter.limit > 0
+        ? filteredWords.slice(0, filter.limit)
+        : [...filteredWords];
+    const ordered = filter.shuffle ? shuffleArray(batch) : batch;
+    setActiveDeck(ordered);
     setSessionKey((k) => k + 1);
   }, [filteredWords, filter.shuffle, filter.limit]);
+
+  const nextBatchWords = useMemo(() => {
+    if (!activeDeck || activeDeck.length === 0) return [];
+    const maxStt = Math.max(...activeDeck.map((w) => w.stt));
+    const batchSize = filter.limit > 0 ? filter.limit : 10;
+    return baseFilteredWords
+      .filter((w) => w.stt > maxStt)
+      .slice(0, batchSize);
+  }, [activeDeck, baseFilteredWords, filter.limit]);
+
+  const handleStartNextBatch = useCallback(() => {
+    if (nextBatchWords.length === 0) return;
+    const ordered = filter.shuffle
+      ? shuffleArray(nextBatchWords)
+      : [...nextBatchWords];
+    setFilter((prev) =>
+      prev.startStt !== null ? { ...prev, startStt: nextBatchWords[0].stt } : prev,
+    );
+    setActiveDeck(ordered);
+    setSessionKey((k) => k + 1);
+  }, [nextBatchWords, filter.shuffle]);
 
   const handleRetryDeck = useCallback((retryWords: VocabItem[]) => {
     setActiveDeck(shuffleArray(retryWords));
@@ -252,12 +313,14 @@ export function VocabularyApp() {
           <QuizSession
             key={sessionKey}
             deck={activeDeck}
+            nextBatchWords={nextBatchWords}
             mode={filter.mode}
             autoPlayAudio={autoPlayAudio}
             onToggleAutoPlay={handleToggleAutoPlay}
             onUpdateWordStatus={handleUpdateWordStatus}
             onExit={() => setActiveDeck(null)}
             onRetryDeck={handleRetryDeck}
+            onStartNextBatch={handleStartNextBatch}
           />
         ) : activeTab === "setup" ? (
           <DeckSetup
@@ -285,6 +348,9 @@ export function VocabularyApp() {
         onClose={() => setIsDataModalOpen(false)}
         words={words}
         lastSheetUrl={lastSheetUrl}
+        linkedFileName={linkedFileHandle?.name ?? null}
+        onLinkLocalFile={setLinkedFileHandle}
+        onSaveToLinkedFile={handleSaveToLinkedFile}
         onImportWords={handleImportWords}
         onSaveSheetUrl={handleSaveSheetUrl}
         onLoadSampleData={handleLoadSampleData}
