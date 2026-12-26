@@ -140,6 +140,7 @@ export async function POST(request: NextRequest) {
   let body: {
     webhookUrl?: string;
     word?: string;
+    meaning?: string;
     status?: string;
     gid?: string;
   };
@@ -154,6 +155,7 @@ export async function POST(request: NextRequest) {
 
   const webhookUrl = body.webhookUrl?.trim() ?? "";
   const word = body.word?.trim() ?? "";
+  const meaning = body.meaning?.trim() ?? "";
   const status = body.status ?? "";
   const gid = body.gid?.trim() ?? "";
 
@@ -180,7 +182,7 @@ export async function POST(request: NextRequest) {
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ word, status, gid }),
+      body: JSON.stringify({ word, meaning, status, gid }),
       redirect: "follow",
       cache: "no-store",
     });

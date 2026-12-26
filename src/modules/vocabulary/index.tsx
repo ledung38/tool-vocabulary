@@ -225,6 +225,7 @@ export function VocabularyApp() {
             body: JSON.stringify({
               webhookUrl: sheetWebhookUrl,
               word: target.word,
+              meaning: target.meaning,
               status,
               gid,
             }),

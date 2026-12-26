@@ -23,14 +23,16 @@ import { ImportSummary, VocabItem } from "../types";
 import {
   exportVocabToCsv,
   exportVocabToXlsx,
-  parseCsvText,
-  parseSpreadsheetFile,
+  parseCsvTextWithReport,
+  ParseResult,
+  parseSpreadsheetFileWithReport,
 } from "../utils/spreadsheet";
 
 const APPS_SCRIPT_SNIPPET = `function doPost(e) {
   try {
     var payload = JSON.parse(e.postData.contents);
-    var word = String(payload.word || "").trim().toLowerCase();
+    var word = String(payload.word || "").trim().toLowerCase().replace(/\\s+/g, " ");
+    var meaning = String(payload.meaning || "").trim().toLowerCase().replace(/\\s+/g, " ");
     var status = String(payload.status || "");
     var gid = String(payload.gid || "");
 
@@ -57,6 +59,9 @@ const APPS_SCRIPT_SNIPPET = `function doPost(e) {
     var wordCol = headers.findIndex(function (h) {
       return h.indexOf("từ vựng") !== -1 || h === "word" || h === "vocabulary";
     });
+    var meaningCol = headers.findIndex(function (h) {
+      return h.indexOf("nghĩa") !== -1 || h === "meaning";
+    });
     var statusCol = headers.findIndex(function (h) {
       return h === "status" || h.indexOf("trạng thái") !== -1;
     });
@@ -65,13 +70,27 @@ const APPS_SCRIPT_SNIPPET = `function doPost(e) {
       return jsonOut({ ok: false, error: "Không tìm thấy cột Từ vựng hoặc status" });
     }
 
+    var fallbackRow = -1;
     for (var r = 1; r < values.length; r++) {
-      var cellWord = String(values[r][wordCol] || "").trim().toLowerCase();
-      if (cellWord === word) {
-        // Chỉ cập nhật đúng 1 ô status của từ này
+      var cellWord = String(values[r][wordCol] || "").trim().toLowerCase().replace(/\\s+/g, " ");
+      if (cellWord !== word) continue;
+      if (fallbackRow === -1) fallbackRow = r + 1;
+
+      if (meaning && meaningCol !== -1) {
+        var cellMeaning = String(values[r][meaningCol] || "").trim().toLowerCase().replace(/\\s+/g, " ");
+        if (cellMeaning === meaning) {
+          sheet.getRange(r + 1, statusCol + 1).setValue(status);
+          return jsonOut({ ok: true, row: r + 1, word: payload.word, status: status });
+        }
+      } else {
         sheet.getRange(r + 1, statusCol + 1).setValue(status);
         return jsonOut({ ok: true, row: r + 1, word: payload.word, status: status });
       }
+    }
+
+    if (fallbackRow !== -1) {
+      sheet.getRange(fallbackRow, statusCol + 1).setValue(status);
+      return jsonOut({ ok: true, row: fallbackRow, word: payload.word, status: status });
     }
 
     return jsonOut({ ok: false, error: "Không tìm thấy từ: " + payload.word });
@@ -123,6 +142,9 @@ export function DataManagerModal({
   const [isLoadingSheet, setIsLoadingSheet] = useState(false);
   const [isParsingFile, setIsParsingFile] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [lastParseReport, setLastParseReport] = useState<ParseResult | null>(
+    null,
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -167,20 +189,27 @@ export function DataManagerModal({
     if (!file) return;
     setIsParsingFile(true);
     try {
-      const parsed = await parseSpreadsheetFile(file);
-      if (parsed.length === 0) {
+      const report = await parseSpreadsheetFileWithReport(file);
+      if (report.items.length === 0) {
         toast.error(
-          "Không tìm thấy từ vựng hợp lệ trong file. Hãy kiểm tra lại 10 cột chuẩn.",
+          "Không tìm thấy từ vựng hợp lệ trong file. Hãy kiểm tra lại các cột chuẩn.",
         );
         return;
       }
-      const summary = await onImportWords(parsed, importMode);
+      const summary = await onImportWords(report.items, importMode);
+      const skippedInFile =
+        report.duplicateRows.length + report.emptyWordRowNumbers.length;
       toast.success(
         summary.replaced
-          ? `Đã thay thế kho từ bằng ${summary.added} từ từ ${file.name}.`
-          : `Đã thêm ${summary.added} từ mới (bỏ qua ${summary.skippedDuplicates} từ trùng).`,
+          ? `Đã thay thế kho từ bằng ${summary.added} từ từ ${file.name}${skippedInFile > 0 ? ` (bỏ qua ${skippedInFile} dòng trùng/trống trong file)` : ""}.`
+          : `Đã thêm ${summary.added} từ mới (bỏ qua ${summary.skippedDuplicates} từ đã có${skippedInFile > 0 ? `, ${skippedInFile} dòng trùng/trống trong file` : ""}).`,
       );
-      onClose();
+      if (skippedInFile > 0) {
+        setLastParseReport(report);
+      } else {
+        setLastParseReport(null);
+        onClose();
+      }
     } catch (err) {
       toast.error(
         err instanceof Error
@@ -216,20 +245,27 @@ export function DataManagerModal({
       }
 
       const csvText = await res.text();
-      const parsed = parseCsvText(csvText);
-      if (parsed.length === 0) {
+      const report = parseCsvTextWithReport(csvText);
+      if (report.items.length === 0) {
         toast.error("Google Sheets không có dữ liệu từ vựng hợp lệ.");
         return;
       }
 
       onSaveSheetUrl(trimmed);
-      const summary = await onImportWords(parsed, importMode);
+      const summary = await onImportWords(report.items, importMode);
+      const skippedInFile =
+        report.duplicateRows.length + report.emptyWordRowNumbers.length;
       toast.success(
         summary.replaced
-          ? `Đã nạp ${summary.added} từ từ Google Sheets.`
-          : `Đã gộp ${summary.added} từ mới từ Google Sheets (bỏ qua ${summary.skippedDuplicates} từ trùng).`,
+          ? `Đã nạp ${summary.added} từ từ Google Sheets${skippedInFile > 0 ? ` (bỏ qua ${skippedInFile} dòng trùng/trống)` : ""}.`
+          : `Đã gộp ${summary.added} từ mới từ Google Sheets (bỏ qua ${summary.skippedDuplicates} từ đã có${skippedInFile > 0 ? `, ${skippedInFile} dòng trùng/trống trong Sheet` : ""}).`,
       );
-      onClose();
+      if (skippedInFile > 0) {
+        setLastParseReport(report);
+      } else {
+        setLastParseReport(null);
+        onClose();
+      }
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Lỗi khi tải Google Sheets.",
@@ -309,6 +345,58 @@ export function DataManagerModal({
             </div>
           </div>
         </div>
+
+        {/* Skipped / Duplicate Row Report */}
+        {lastParseReport && (
+          <div className="mb-5 space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold text-amber-800 dark:text-amber-300">
+                Báo cáo đọc dữ liệu: {lastParseReport.items.length} /{" "}
+                {lastParseReport.totalDataRows} dòng có dữ liệu hợp lệ
+              </p>
+              <button
+                type="button"
+                onClick={() => setLastParseReport(null)}
+                className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
+              >
+                Ẩn báo cáo
+              </button>
+            </div>
+            {lastParseReport.emptyWordRowNumbers.length > 0 && (
+              <p className="text-muted-foreground">
+                •{" "}
+                <strong className="text-foreground">
+                  {lastParseReport.emptyWordRowNumbers.length} dòng trống cột Từ
+                  vựng
+                </strong>{" "}
+                (dòng:{" "}
+                {lastParseReport.emptyWordRowNumbers.slice(0, 15).join(", ")}
+                {lastParseReport.emptyWordRowNumbers.length > 15 ? ", ..." : ""}
+                )
+              </p>
+            )}
+            {lastParseReport.duplicateRows.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-muted-foreground">
+                  •{" "}
+                  <strong className="text-foreground">
+                    {lastParseReport.duplicateRows.length} dòng bị trùng cả Từ
+                    vựng lẫn Nghĩa
+                  </strong>{" "}
+                  (không phân biệt hoa/thường — app giữ lần xuất hiện đầu tiên):
+                </p>
+                <div className="max-h-36 overflow-y-auto rounded-lg border border-border bg-card p-2 font-mono text-[11px] text-foreground">
+                  {lastParseReport.duplicateRows.map((d) => (
+                    <div key={`${d.rowNumber}-${d.word}`}>
+                      Dòng {d.rowNumber}: &ldquo;{d.word}&rdquo; (trùng dòng{" "}
+                      {d.firstRowNumber})
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="space-y-5">
           {/* 1. Google Sheets Import */}

@@ -29,8 +29,10 @@ export const STATUS_OPTIONS: {
   { value: "Pass", label: "Pass" },
 ];
 
-export function normalizeWordId(word: string): string {
-  return word.trim().toLowerCase().replace(/\s+/g, " ");
+export function normalizeWordId(word: string, meaning?: string): string {
+  const normWord = word.trim().toLowerCase().replace(/\s+/g, " ");
+  const normMeaning = (meaning ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  return normMeaning ? `${normWord}::${normMeaning}` : normWord;
 }
 
 export function normalizeStatus(raw: unknown): VocabStatus {
@@ -205,7 +207,7 @@ export function createSampleVocabData(): VocabItem[] {
   const now = Date.now();
   return RAW_SAMPLE_DATA.map((item, idx) => ({
     ...item,
-    id: normalizeWordId(item.word),
+    id: normalizeWordId(item.word, item.meaning),
     stt: idx + 1,
     updatedAt: now - idx * 1000,
   }));

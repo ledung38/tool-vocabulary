@@ -148,8 +148,80 @@ function cellToString(row: unknown[], index: number | undefined): string {
   return String(val).trim();
 }
 
-function parseRowsToVocab(rows: unknown[][]): VocabItem[] {
-  if (!rows.length) return [];
+export interface DuplicateRowInfo {
+  rowNumber: number;
+  firstRowNumber: number;
+  word: string;
+}
+
+export interface ParseResult {
+  items: VocabItem[];
+  totalDataRows: number;
+  emptyWordRowNumbers: number[];
+  duplicateRows: DuplicateRowInfo[];
+}
+
+function parseCsvToMatrix(csvText: string): string[][] {
+  const text = csvText.replace(/^\uFEFF/, "");
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(field);
+      field = "";
+    } else if (ch === "\r") {
+      if (text[i + 1] === "\n") {
+        i++;
+      }
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else if (ch === "\n") {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else {
+      field += ch;
+    }
+  }
+
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+
+  return rows;
+}
+
+function parseRowsToVocabWithReport(rows: unknown[][]): ParseResult {
+  if (!rows.length) {
+    return {
+      items: [],
+      totalDataRows: 0,
+      emptyWordRowNumbers: [],
+      duplicateRows: [],
+    };
+  }
 
   // Find first non-empty row as header
   let headerRowIdx = 0;
@@ -160,7 +232,14 @@ function parseRowsToVocab(rows: unknown[][]): VocabItem[] {
     headerRowIdx++;
   }
 
-  if (headerRowIdx >= rows.length) return [];
+  if (headerRowIdx >= rows.length) {
+    return {
+      items: [],
+      totalDataRows: 0,
+      emptyWordRowNumbers: [],
+      duplicateRows: [],
+    };
+  }
 
   const headerRow = rows[headerRowIdx];
 
@@ -178,18 +257,47 @@ function parseRowsToVocab(rows: unknown[][]): VocabItem[] {
   const startIdx = looksLikeHeader ? headerRowIdx + 1 : headerRowIdx;
   const mapping = detectColumnMapping(headerRow, rows[startIdx]);
   const now = Date.now();
-  const seen = new Map<string, VocabItem>();
+  const seen = new Map<string, { item: VocabItem; rowNumber: number }>();
+  const emptyWordRowNumbers: number[] = [];
+  const duplicateRows: DuplicateRowInfo[] = [];
+  let totalDataRows = 0;
   let seq = 0;
 
   for (let i = startIdx; i < rows.length; i++) {
     const row = rows[i];
     if (!row || row.length === 0) continue;
 
-    const word = cellToString(row, mapping.word);
-    if (!word) continue;
+    // Ignore completely blank rows
+    const isCompletelyBlank = row.every(
+      (cell) => String(cell ?? "").trim() === "",
+    );
+    if (isCompletelyBlank) continue;
 
-    const id = normalizeWordId(word);
-    if (!id || seen.has(id)) continue;
+    totalDataRows++;
+    const rowNumber = i + 1;
+
+    const word = cellToString(row, mapping.word);
+    if (!word) {
+      emptyWordRowNumbers.push(rowNumber);
+      continue;
+    }
+
+    const meaning = cellToString(row, mapping.meaning);
+    const id = normalizeWordId(word, meaning);
+    if (!id) {
+      emptyWordRowNumbers.push(rowNumber);
+      continue;
+    }
+
+    const existingEntry = seen.get(id);
+    if (existingEntry) {
+      duplicateRows.push({
+        rowNumber,
+        firstRowNumber: existingEntry.rowNumber,
+        word,
+      });
+      continue;
+    }
 
     seq++;
     const rawStt = cellToString(row, mapping.stt);
@@ -204,7 +312,7 @@ function parseRowsToVocab(rows: unknown[][]): VocabItem[] {
       partOfSpeech: cellToString(row, mapping.partOfSpeech),
       ipa: cellToString(row, mapping.ipa),
       vnPronunciation: cellToString(row, mapping.vnPronunciation),
-      meaning: cellToString(row, mapping.meaning),
+      meaning,
       context: cellToString(row, mapping.context),
       synonymsAntonyms: cellToString(row, mapping.synonymsAntonyms),
       example: cellToString(row, mapping.example),
@@ -212,49 +320,62 @@ function parseRowsToVocab(rows: unknown[][]): VocabItem[] {
       updatedAt: now,
     };
 
-    seen.set(id, item);
+    seen.set(id, { item, rowNumber });
   }
 
-  return Array.from(seen.values()).sort((a, b) => a.stt - b.stt);
+  return {
+    items: Array.from(seen.values())
+      .map((entry) => entry.item)
+      .sort((a, b) => a.stt - b.stt),
+    totalDataRows,
+    emptyWordRowNumbers,
+    duplicateRows,
+  };
 }
 
-export async function parseSpreadsheetFile(file: File): Promise<VocabItem[]> {
+export async function parseSpreadsheetFileWithReport(
+  file: File,
+): Promise<ParseResult> {
   const lowerName = file.name.toLowerCase();
   if (lowerName.endsWith(".csv") || file.type === "text/csv") {
     const text = await file.text();
-    return parseCsvText(text);
+    return parseCsvTextWithReport(text);
   }
 
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: "array" });
   const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) return [];
+  if (!firstSheetName) {
+    return {
+      items: [],
+      totalDataRows: 0,
+      emptyWordRowNumbers: [],
+      duplicateRows: [],
+    };
+  }
 
   const worksheet = workbook.Sheets[firstSheetName];
   const rows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, {
     header: 1,
     defval: "",
-    blankrows: false,
+    blankrows: true,
   });
 
-  return parseRowsToVocab(rows);
+  return parseRowsToVocabWithReport(rows);
+}
+
+export async function parseSpreadsheetFile(file: File): Promise<VocabItem[]> {
+  const res = await parseSpreadsheetFileWithReport(file);
+  return res.items;
+}
+
+export function parseCsvTextWithReport(csvText: string): ParseResult {
+  const rows = parseCsvToMatrix(csvText);
+  return parseRowsToVocabWithReport(rows);
 }
 
 export function parseCsvText(csvText: string): VocabItem[] {
-  // Strip UTF-8 BOM if present
-  const cleaned = csvText.replace(/^\uFEFF/, "");
-  const workbook = XLSX.read(cleaned, { type: "string", raw: true });
-  const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) return [];
-
-  const worksheet = workbook.Sheets[firstSheetName];
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, {
-    header: 1,
-    defval: "",
-    blankrows: false,
-  });
-
-  return parseRowsToVocab(rows);
+  return parseCsvTextWithReport(csvText).items;
 }
 
 export function mergeVocabLists(
