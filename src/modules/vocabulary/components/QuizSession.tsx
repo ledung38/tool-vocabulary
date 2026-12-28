@@ -204,16 +204,25 @@ export function QuizSession({
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}
-            {retryCandidates.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onRetryDeck(retryCandidates)}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-5 py-3 text-sm font-bold text-primary-foreground shadow-sm hover:opacity-90"
-              >
-                <RotateCcw className="h-4 w-4" />
-                <span>Ôn lại {retryCandidates.length} từ cần củng cố</span>
-              </button>
-            )}
+            {retryCandidates.length > 0 &&
+              retryCandidates.length < deck.length && (
+                <button
+                  type="button"
+                  onClick={() => onRetryDeck(retryCandidates)}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-5 py-3 text-sm font-bold text-primary-foreground shadow-sm hover:opacity-90"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>Ôn lại {retryCandidates.length} từ cần củng cố</span>
+                </button>
+              )}
+            <button
+              type="button"
+              onClick={() => onRetryDeck(deck)}
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-primary/40 bg-primary/10 px-5 py-3 text-sm font-bold text-primary transition-colors hover:bg-primary/15"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>Ôn lại toàn bộ {deck.length} từ vừa học</span>
+            </button>
             <button
               type="button"
               onClick={handleExit}
